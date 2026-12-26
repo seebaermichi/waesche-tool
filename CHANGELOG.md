@@ -3,6 +3,10 @@
 Versionsnummern nach [Semantic Versioning](https://semver.org/lang/de/). Die laufende Version
 steht in der App unten rechts.
 
+## 1.2.2 – 2026-12-26
+
+- Sicherheitsupdates für Vue und die Build-Werkzeuge. Aussehen und Funktion sind unverändert.
+
 ## 1.2.1 – 2026-10-06
 
 - Schöneres Zahnrad-Icon für die Einstellungen (Font Awesome Free, CC BY 4.0).
