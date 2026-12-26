@@ -1,0 +1,118 @@
+name: Deploy
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Nur anzeigen, was hochgeladen würde
+        type: boolean
+        default: false
+
+# Nie zwei Uploads gleichzeitig.
+concurrency:
+  group: deploy
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    env:
+      FTP_HOST: ${{ secrets.FTP_HOST }}
+      FTP_USER: ${{ secrets.FTP_USER }}
+      # lftp liest das Passwort von hier (open --env-password).
+      LFTP_PASSWORD: ${{ secrets.FTP_PASS }}
+      FTP_REMOTE_DIR: ${{ vars.FTP_REMOTE_DIR || '.' }}
+      VITE_VAPID_PUBLIC_KEY: ${{ secrets.VITE_VAPID_PUBLIC_KEY }}
+      VITE_API_SECRET: ${{ secrets.VITE_API_SECRET }}
+      DRY_RUN: ${{ inputs.dry_run && '1' || '' }}
+    steps:
+      # Ohne Secrets (z. B. in Forks) wird nichts hochgeladen. Fehlen nur einzelne, bricht der
+      # Lauf ab: Ein Build ohne Schlüssel würde die Benachrichtigungen lahmlegen.
+      - name: Secrets prüfen
+        id: secrets
+        run: |
+          missing=()
+          for name in FTP_HOST FTP_USER LFTP_PASSWORD VITE_VAPID_PUBLIC_KEY VITE_API_SECRET; do
+            [ -n "${!name}" ] || missing+=("${name/LFTP_PASSWORD/FTP_PASS}")
+          done
+          if [ ${#missing[@]} -eq 5 ]; then
+            echo "::warning::Keine Secrets hinterlegt, der Upload wird übersprungen."
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+          elif [ ${#missing[@]} -gt 0 ]; then
+            echo "::error::Es fehlen Secrets: ${missing[*]}"
+            exit 1
+          else
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: actions/checkout@v4
+        if: steps.secrets.outputs.ready == 'true'
+
+      - uses: actions/setup-node@v4
+        if: steps.secrets.outputs.ready == 'true'
+        with:
+          node-version: 22
+          cache: npm
+
+      # dist/ enthält das API-Secret. Deshalb hier kein upload-artifact: Artefakte eines
+      # öffentlichen Repositorys kann jeder angemeldete GitHub-Nutzer herunterladen.
+      - name: Bauen
+        if: steps.secrets.outputs.ready == 'true'
+        run: |
+          npm ci
+          npm run check
+          npx vite build
+          # Bleibt auf dem Server unangetastet: Schlüssel, gespeicherte Timer und .htaccess
+          # (dort kann auch ein Verzeichnisschutz des Hosters stehen).
+          rm -rf dist/api/data dist/api/config.php dist/api/config.example.php dist/.htaccess
+
+      - name: Build prüfen
+        if: steps.secrets.outputs.ready == 'true'
+        run: |
+          grep -qF "$VITE_VAPID_PUBLIC_KEY" dist/index.html
+          grep -qF "$VITE_API_SECRET" dist/index.html
+          version=$(node -p "require('./package.json').version")
+          grep -qF "const VERSION = '$version'" dist/sw.js
+          for f in cron push store timer; do php -l "dist/api/$f.php"; done
+          find dist -type f | sort
+
+      - name: lftp installieren
+        if: steps.secrets.outputs.ready == 'true'
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq lftp
+
+      # Kein --delete: Die Dateinamen sind fest, und config.php sowie api/data/ gibt es nur auf
+      # dem Server. sw.js kommt zuletzt, denn sie löst das Update in der installierten App aus.
+      - name: Hochladen per FTPS
+        if: steps.secrets.outputs.ready == 'true'
+        run: |
+          if [ -n "$DRY_RUN" ]; then
+            dry="--dry-run"; put_sw="echo Probelauf: sw.js käme zuletzt"
+          else
+            dry=""; put_sw="put dist/sw.js -o sw.js"
+          fi
+          lftp -c "
+            set net:timeout 60;
+            set net:max-retries 3;
+            set cmd:fail-exit true;
+            set ftp:passive-mode true;
+            set ftp:ssl-force true;
+            set ftp:ssl-protect-data true;
+            set ssl:verify-certificate true;
+
+            open --env-password -u \"$FTP_USER\" \"$FTP_HOST\";
+            cd \"$FTP_REMOTE_DIR\";
+
+            # Nur in einen Ordner hochladen, in dem die App schon liegt. Ein falsches
+            # FTP_REMOTE_DIR bricht hier ab.
+            get sw.js -o \"$RUNNER_TEMP/sw.js\";
+            get api/timer.php -o \"$RUNNER_TEMP/timer.php\";
+
+            mirror --reverse --no-perms --verbose $dry --exclude-glob sw.js dist/ ./;
+            $put_sw;
+            bye
+          "

@@ -122,6 +122,25 @@ Zwei Fallstricke beim Hochladen:
 - **`api/data/` muss für PHP beschreibbar sein.** Meldet `/api/timer.php` einen Fehler,
   hilft `chmod 777` auf dieses Verzeichnis.
 
+#### Automatisch hochladen (GitHub Actions)
+
+`.github/workflows/deploy.yml` baut die App bei jedem Push auf `main` und lädt sie per FTPS
+hoch. Unter *Actions → Deploy → Run workflow* gibt es auch einen Probelauf, der nur anzeigt, was
+hochgeladen würde. Ohne hinterlegte Secrets (etwa in einem Fork) passiert nichts.
+
+Einzutragen unter *Settings → Secrets and variables → Actions*:
+
+| Name | Art | Wert |
+|---|---|---|
+| `FTP_HOST` | Secret | FTP-Server des Hosters |
+| `FTP_USER`, `FTP_PASS` | Secret | eigener FTP-Zugang, beschränkt auf den Ordner der App |
+| `VITE_VAPID_PUBLIC_KEY`, `VITE_API_SECRET` | Secret | die Werte aus der lokalen `.env` |
+| `FTP_REMOTE_DIR` | Variable | Unterordner mit `index.html`, falls der FTP-Zugang nicht direkt dort landet |
+
+Die erste Installation geschieht von Hand, denn der Workflow lädt nur in einen Ordner hoch, in dem
+die App schon liegt. Er löscht nichts und lässt `api/config.php`, `api/data/` und die
+`.htaccess`-Dateien unberührt; Änderungen daran also weiterhin selbst hochladen.
+
 ### 3. Cronjob anlegen
 
 Beim Hoster einen Cronjob anlegen (bei all-inkl z. B. im KAS unter *Tools → Cronjobs*), der
@@ -168,7 +187,7 @@ Beides geht auch über die URL: `…/api/cron.php?key=SECRET&test=1` bzw. `&debu
 ```bash
 npm version minor        # bzw. patch / major – erhöht die Nummer, committet und taggt
 git push --follow-tags
-npm run build            # dann dist/ hochladen
+npm run build            # dann dist/ hochladen – entfällt mit dem automatischen Upload
 ```
 
 Die Nummer aus `package.json` erscheint unten rechts in der App und landet beim Build auch in
